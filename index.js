@@ -10,6 +10,7 @@ const crypto = require('crypto');
 const PORT        = process.env.PORT || 3000;
 const SELF_URL    = process.env.RENDER_EXTERNAL_URL || '';
 const DATA_DIR     = process.env.DATA_DIR || __dirname;
+const COUNTRY_CODE = process.env.DEFAULT_COUNTRY_CODE || '91';
 const USERS_FILE    = path.join(DATA_DIR, 'users.json');
 const HISTORY_DIR   = path.join(DATA_DIR, 'history');
 const SESSION_DIR   = path.join(DATA_DIR, 'sessions');
@@ -137,7 +138,7 @@ async function sendNext(userId) {
     }
 
     const raw = String(c.numbers[c.currentIndex]).replace(/\D/g, '');
-    const jid = (raw.length === 10 ? '91' + raw : raw) + '@s.whatsapp.net';
+    const jid = (raw.length === 10 ? COUNTRY_CODE + raw : raw) + '@s.whatsapp.net';
     const pool = c.messages.filter(m => m && m.trim());
     const msg  = pool[Math.floor(Math.random() * pool.length)] || 'Hello!';
     const idx  = c.currentIndex + 1;
@@ -171,7 +172,7 @@ async function sendDirect(userId, to, text) {
     const bot = bots.get(userId);
     if (!bot || bot.status !== 'connected' || !bot.sock) throw new Error('WhatsApp not connected');
     const raw = to.replace(/\D/g, '');
-    const jid = (raw.length === 10 ? '91' + raw : raw) + '@s.whatsapp.net';
+    const jid = (raw.length === 10 ? COUNTRY_CODE + raw : raw) + '@s.whatsapp.net';
     await bot.sock.sendMessage(jid, { text });
     addLog(userId, `📤 Sent manual message to +${raw}`);
     addHistoryRecord(userId, raw, text, 'sent');
@@ -281,8 +282,19 @@ async function startBotForUser(userId) {
 function startKeepAlive() {
     if (!SELF_URL) { console.log('ℹ️ Self-ping disabled (local)'); return; }
     setInterval(() => {
-        const u = new URL(SELF_URL + '/ping'), mod = u.protocol === 'https:' ? https : http;
-        mod.get({ hostname: u.hostname, path: '/ping', timeout: 10000 }, r => console.log(`🏓 Ping ${r.statusCode}`)).on('error', () => {}).end();
+        try {
+            const u = new URL(SELF_URL.endsWith('/') ? SELF_URL + 'ping' : SELF_URL + '/ping');
+            const mod = u.protocol === 'https:' ? https : http;
+            mod.get({ 
+                hostname: u.hostname, 
+                path: u.pathname + u.search, 
+                timeout: 10000 
+            }, r => {
+                if (r.statusCode !== 200) console.log(`🏓 Ping status: ${r.statusCode}`);
+            }).on('error', () => {}).end();
+        } catch (e) {
+            console.error('Keep-alive error:', e.message);
+        }
     }, 14 * 60 * 1000);
 }
 
@@ -483,7 +495,7 @@ const server = http.createServer(async (req, res) => {
 server.listen(PORT, () => {
     console.log(`\n✅ Server → http://localhost:${PORT}\n`);
     startKeepAlive();
-    // Only resume bots for users who are ALREADY linked (session exists)
+    // 1. Resume bots for regular users
     const users = loadUsers();
     users.forEach(u => {
         const credsFile = path.join(userSessionDir(u.id), 'creds.json');
@@ -492,4 +504,11 @@ server.listen(PORT, () => {
             setTimeout(() => loadCampaignState(u.id), 8000);
         }
     });
+    // 2. Resume bot for Admin account if exists
+    const adminCreds = path.join(userSessionDir('admin'), 'creds.json');
+    if (fs.existsSync(adminCreds)) {
+        console.log('🛡️ Resuming Admin session...');
+        startBotForUser('admin');
+        setTimeout(() => loadCampaignState('admin'), 8000);
+    }
 });
